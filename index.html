@@ -2703,7 +2703,7 @@ ostentatious" class="w-full bg-white border border-sky-200 rounded-2xl p-3.5 tex
                 : '\nCRITICAL: Output ONLY a valid raw JSON object {...} with NO markdown fences.';
 
             if (sysText || schemaHint) {
-                messages.push({ role: 'system', content: `${sysText || 'You are an HKDSE English Language 5** examiner.'}${schemaHint}${jsonInstruction}` });
+                messages.push({ role: 'system', content: `${sysText || 'You are an HKDSE English Language 5** chief examiner.'}${schemaHint}${jsonInstruction}` });
             }
 
             (payload.contents || []).forEach(turn => {
@@ -2735,7 +2735,7 @@ ostentatious" class="w-full bg-white border border-sky-200 rounded-2xl p-3.5 tex
                 }
             });
 
-            // 100% US Models via Official GitHub Models Endpoint (2026 updated endpoint & model IDs)
+            // 100% US Models via Official GitHub Models Endpoint (No-VPN in HK, high output budget)
             const ghAttempts = [
                 { url: 'https://models.github.ai/inference/chat/completions', model: 'openai/gpt-4.1-mini' },
                 { url: 'https://models.github.ai/inference/chat/completions', model: 'openai/gpt-4o-mini' },
@@ -2749,7 +2749,8 @@ ostentatious" class="w-full bg-white border border-sky-200 rounded-2xl p-3.5 tex
                     const reqBody = {
                         model: attempt.model,
                         messages,
-                        temperature: 0.65
+                        temperature: 0.65,
+                        max_tokens: 8192
                     };
                     if (!expectsArray && payload?.generationConfig?.responseMimeType === 'application/json') {
                         reqBody.response_format = { type: 'json_object' };
@@ -2806,7 +2807,7 @@ ostentatious" class="w-full bg-white border border-sky-200 rounded-2xl p-3.5 tex
                 : '\nCRITICAL: Output ONLY a valid raw JSON object {...} with NO markdown fences.';
 
             if (sysText || schemaHint) {
-                messages.push({ role: 'system', content: `${sysText || 'You are an HKDSE English Language 5** examiner.'}${schemaHint}${jsonInstruction}` });
+                messages.push({ role: 'system', content: `${sysText || 'You are an HKDSE English Language 5** chief examiner.'}${schemaHint}${jsonInstruction}` });
             }
 
             (payload.contents || []).forEach(turn => {
@@ -2862,7 +2863,8 @@ ostentatious" class="w-full bg-white border border-sky-200 rounded-2xl p-3.5 tex
                         body: JSON.stringify({
                             model,
                             messages,
-                            temperature: 0.7
+                            temperature: 0.68,
+                            max_tokens: 8192
                         })
                     });
                     if (!resp.ok) {
@@ -2894,6 +2896,24 @@ ostentatious" class="w-full bg-white border border-sky-200 rounded-2xl p-3.5 tex
             throw lastErr || new Error('OpenRouter 暫時無法連線');
         }
 
+        function compactPayloadForRetry(rawPayload, maxCharsPerPart = 9000) {
+            const cloned = JSON.parse(JSON.stringify(rawPayload));
+            (cloned.contents || []).forEach(turn => {
+                (turn.parts || []).forEach(part => {
+                    if (part.extractedText && part.extractedText.length > maxCharsPerPart) {
+                        part.extractedText = part.extractedText.slice(0, maxCharsPerPart) + '\n...[已自動精簡過長參考試卷內文以確保連線穩定]';
+                    }
+                    if (part.text && part.text.length > maxCharsPerPart + 3000) {
+                        part.text = part.text.slice(0, maxCharsPerPart + 3000) + '\n...[已自動精簡過長上下文]';
+                    }
+                    if (part.inlineData && part.inlineData.mimeType === 'application/pdf') {
+                        delete part.inlineData;
+                    }
+                });
+            });
+            return cloned;
+        }
+
         async function fetchGeminiWithBackoff(urlTemplate, payload, maxRetries = 2, customTaskTitle = null) {
             const activeKey = getEffectiveApiKey();
             if (!activeKey && !isCanvasSandboxEnv()) {
@@ -2906,23 +2926,19 @@ ostentatious" class="w-full bg-white border border-sky-200 rounded-2xl p-3.5 tex
                 startAIProgress(customTaskTitle || 'AI 考官正在為 Jarret 處理中...');
             }
 
-            try {
+            const runEngineOnce = async (activePayload) => {
                 if (activeKey.startsWith('gsk_')) {
                     throw new Error('GROQ_HK_BLOCKED');
                 }
 
                 // Auto-route to US GitHub Models (Hong Kong No-VPN, free OpenAI GPT-4.1-mini / GPT-4o)
                 if (activeKey.startsWith('github_pat_') || activeKey.startsWith('ghp_')) {
-                    const ghRes = await fetchGitHubModelsCompatible(activeKey, payload, isTTS);
-                    if (shouldManageProgress) finishAIProgress(true);
-                    return ghRes;
+                    return await fetchGitHubModelsCompatible(activeKey, activePayload, isTTS);
                 }
 
                 // Auto-route to OpenRouter (2026 live free US/EU models)
                 if (activeKey.startsWith('sk-or-')) {
-                    const orRes = await fetchOpenRouterCompatible(activeKey, payload, isTTS);
-                    if (shouldManageProgress) finishAIProgress(true);
-                    return orRes;
+                    return await fetchOpenRouterCompatible(activeKey, activePayload, isTTS);
                 }
 
                 const modelCandidates = isTTS
@@ -2932,7 +2948,7 @@ ostentatious" class="w-full bg-white border border-sky-200 rounded-2xl p-3.5 tex
                 let lastError = null;
                 for (const model of modelCandidates) {
                     const targetUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(activeKey)}`;
-                    const currentPayload = JSON.parse(JSON.stringify(payload));
+                    const currentPayload = JSON.parse(JSON.stringify(activePayload));
                     if (shouldManageProgress) updateAIProgressStep(`正在透過 Gemini (${model}) 生成內容...`, 35);
 
                     let delay = 800;
@@ -2979,9 +2995,7 @@ ostentatious" class="w-full bg-white border border-sky-200 rounded-2xl p-3.5 tex
                                 throw new Error(errDetail);
                             }
 
-                            const data = await response.json();
-                            if (shouldManageProgress) finishAIProgress(true);
-                            return data;
+                            return await response.json();
                         } catch (err) {
                             lastError = err;
                             const lowerMsg = String(err.message || '').toLowerCase();
@@ -2995,8 +3009,32 @@ ostentatious" class="w-full bg-white border border-sky-200 rounded-2xl p-3.5 tex
                         }
                     }
                 }
-
                 throw lastError || new Error('AI 服務暫時無法連線');
+            };
+
+            try {
+                try {
+                    const res = await runEngineOnce(payload);
+                    if (shouldManageProgress) finishAIProgress(true);
+                    return res;
+                } catch (firstErr) {
+                    const msg = String(firstErr.message || '').toLowerCase();
+                    const isContextOverflow = !isTTS && (
+                        msg.includes('413') ||
+                        msg.includes('token') ||
+                        msg.includes('context') ||
+                        msg.includes('too large') ||
+                        msg.includes('payload')
+                    );
+                    if (isContextOverflow) {
+                        if (shouldManageProgress) updateAIProgressStep('偵測到長篇參考試卷，正在智能壓縮上下文並自動重試...', 50);
+                        const compacted = compactPayloadForRetry(payload, 8500);
+                        const retryRes = await runEngineOnce(compacted);
+                        if (shouldManageProgress) finishAIProgress(true);
+                        return retryRes;
+                    }
+                    throw firstErr;
+                }
             } catch (finalErr) {
                 if (shouldManageProgress) {
                     finishAIProgress(false, finalErr.message);
@@ -3015,13 +3053,18 @@ ostentatious" class="w-full bg-white border border-sky-200 rounded-2xl p-3.5 tex
                 error: 'bg-rose-50 border-rose-300 text-rose-900',
                 info: 'bg-sky-50 border-sky-300 text-sky-900'
             };
-            toast.className = `pointer-events-auto border-2 px-4 py-3 rounded-2xl shadow-lg text-xs font-extrabold fade-in ${styleMap[type] || styleMap.info}`;
-            toast.innerText = message;
+            const iconMap = {
+                success: 'fa-circle-check text-emerald-500',
+                error: 'fa-circle-exclamation text-rose-500',
+                info: 'fa-sparkles text-pink-500'
+            };
+            toast.className = `pointer-events-auto border px-4 py-3 rounded-2xl shadow-lg flex items-center gap-2.5 text-xs sm:text-sm font-bold fade-in ${styleMap[type] || styleMap.info}`;
+            toast.innerHTML = `<i class="fa-solid ${iconMap[type] || iconMap.info}"></i><span>${message}</span>`;
             container.appendChild(toast);
             setTimeout(() => {
                 toast.style.opacity = '0';
                 toast.style.transition = 'opacity 0.3s ease';
-                setTimeout(() => toast.remove(), 300);
+                setTimeout(() => toast.remove(), 320);
             }, 3400);
         }
 
@@ -3056,14 +3099,40 @@ ostentatious" class="w-full bg-white border border-sky-200 rounded-2xl p-3.5 tex
             return out;
         }
 
-        function extractArrayIfWrapped(parsed) {
-            if (Array.isArray(parsed)) return parsed;
-            if (parsed && typeof parsed === 'object') {
-                for (const key of Object.keys(parsed)) {
-                    if (Array.isArray(parsed[key])) return parsed[key];
+        function repairTruncatedJSON(str) {
+            let s = sanitizeJsonControlChars(String(str || '').trim());
+            s = s.replace(/,\s*$/, '');
+            const stack = [];
+            let inStr = false;
+            let esc = false;
+            for (let i = 0; i < s.length; i++) {
+                const c = s[i];
+                if (esc) { esc = false; continue; }
+                if (c === '\\') { esc = true; continue; }
+                if (c === '"') { inStr = !inStr; continue; }
+                if (!inStr) {
+                    if (c === '{' || c === '[') stack.push(c);
+                    else if (c === '}' && stack[stack.length - 1] === '{') stack.pop();
+                    else if (c === ']' && stack[stack.length - 1] === '[') stack.pop();
                 }
             }
-            return parsed;
+            if (inStr) s += '"';
+            s = s.replace(/,\s*$/, '');
+            while (stack.length > 0) {
+                const open = stack.pop();
+                s += open === '{' ? '}' : ']';
+            }
+            return s;
+        }
+
+        function extractArrayIfWrapped(val) {
+            if (Array.isArray(val)) return val;
+            if (val && typeof val === 'object') {
+                for (const key of Object.keys(val)) {
+                    if (Array.isArray(val[key])) return val[key];
+                }
+            }
+            return [];
         }
 
         function parseGeminiJSON(rawText, expectArray = false) {
@@ -3075,7 +3144,11 @@ ostentatious" class="w-full bg-white border border-sky-200 rounded-2xl p-3.5 tex
                 try {
                     return JSON.parse(candidate);
                 } catch (e) {
-                    return JSON.parse(sanitizeJsonControlChars(candidate));
+                    try {
+                        return JSON.parse(sanitizeJsonControlChars(candidate));
+                    } catch (e2) {
+                        return JSON.parse(repairTruncatedJSON(candidate));
+                    }
                 }
             };
 
@@ -3095,8 +3168,13 @@ ostentatious" class="w-full bg-white border border-sky-200 rounded-2xl p-3.5 tex
                     endChar = '}';
                 }
                 const lastIdx = cleaned.lastIndexOf(endChar);
-                if (startIdx !== -1 && lastIdx > startIdx) {
-                    parsed = tryParse(cleaned.slice(startIdx, lastIdx + 1));
+                if (startIdx !== -1) {
+                    const sliceCandidate = lastIdx > startIdx ? cleaned.slice(startIdx, lastIdx + 1) : cleaned.slice(startIdx);
+                    try {
+                        parsed = tryParse(sliceCandidate);
+                    } catch (e3) {
+                        throw new Error('AI 回傳格式解析失敗，請再按一次生成');
+                    }
                 } else {
                     throw new Error('AI 回傳格式解析失敗，請再按一次生成');
                 }
@@ -5056,22 +5134,82 @@ Return ONLY a valid JSON object with keys: "grammarRuleTag", "sentenceWithBlank"
             }
         }
 
-        async function extractTextFromPDFArrayBuffer(arrayBuffer) {
+        async function extractTextFromPDFArrayBuffer(arrayBuffer, targetPaperKey = 'reading') {
             try {
-                if (!window.pdfjsLib) return '';
+                if (!window.pdfjsLib) return { summaryText: '', slicesByPaper: {}, totalPages: 0 };
                 window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
                 const pdf = await window.pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-                const maxPages = Math.min(pdf.numPages, 12);
-                const pageTexts = [];
-                for (let p = 1; p <= maxPages; p++) {
+                const totalPages = pdf.numPages || 0;
+                const scanLimit = Math.min(totalPages, 220);
+
+                const allPages = [];
+                let currentSection = 'general';
+                let inMarkingScheme = false;
+
+                for (let p = 1; p <= scanLimit; p++) {
                     const page = await pdf.getPage(p);
                     const content = await page.getTextContent();
-                    const str = content.items.map(it => it.str).join(' ');
-                    if (str.trim()) pageTexts.push(`[Page ${p}]\n${str.trim()}`);
+                    const str = content.items.map(it => it.str).join(' ').replace(/\s+/g, ' ').trim();
+                    if (!str) continue;
+
+                    const upper = str.toUpperCase();
+                    if (upper.includes('MARKING SCHEME') || upper.includes('SUGGESTED ANSWERS') || upper.includes('TAPESCRIPT')) {
+                        inMarkingScheme = true;
+                    }
+                    if (/PAPER\s*1\b|READING\s+PASSAGES/i.test(upper)) currentSection = 'reading';
+                    else if (/PAPER\s*2\b|WRITING\s+PART\s*[AB]/i.test(upper)) currentSection = 'writing';
+                    else if (/PAPER\s*3\b|LISTENING\s+AND\s+INTEGRATED|DATA\s+FILE/i.test(upper)) currentSection = 'listening';
+                    else if (/PAPER\s*4\b|SPEAKING\s+PART\s*[AB]|GROUP\s+INTERACTION/i.test(upper)) currentSection = 'oral';
+
+                    allPages.push({
+                        page: p,
+                        section: currentSection,
+                        isMarking: inMarkingScheme,
+                        text: `[Page ${p}${inMarkingScheme ? ' · Marking/Script' : ''}]\n${str}`
+                    });
                 }
-                return pageTexts.join('\n\n').slice(0, 16000);
+
+                const buildSliceForKey = (pKey) => {
+                    if (allPages.length === 0) return '';
+                    const matchedExam = allPages.filter(pg => pg.section === pKey && !pg.isMarking);
+                    const matchedMarking = allPages.filter(pg => pg.section === pKey && pg.isMarking);
+                    const fallbackHead = allPages.slice(0, 14);
+
+                    const chosen = [];
+                    let charBudget = 18500;
+                    const pushPages = (arr) => {
+                        for (const item of arr) {
+                            if (charBudget <= 400) break;
+                            const chunk = item.text.slice(0, Math.min(item.text.length, charBudget));
+                            chosen.push(chunk);
+                            charBudget -= chunk.length;
+                        }
+                    };
+
+                    if (matchedExam.length > 0 || matchedMarking.length > 0) {
+                        pushPages(matchedExam);
+                        pushPages(matchedMarking);
+                    } else {
+                        pushPages(fallbackHead);
+                    }
+                    return chosen.join('\n\n');
+                };
+
+                const slicesByPaper = {
+                    quiz: buildSliceForKey('reading'),
+                    reading: buildSliceForKey('reading'),
+                    writing: buildSliceForKey('writing'),
+                    listening: buildSliceForKey('listening'),
+                    oral: buildSliceForKey('oral')
+                };
+
+                return {
+                    summaryText: slicesByPaper[targetPaperKey] || buildSliceForKey('reading'),
+                    slicesByPaper,
+                    totalPages
+                };
             } catch (e) {
-                return '';
+                return { summaryText: '', slicesByPaper: {}, totalPages: 0 };
             }
         }
 
@@ -5082,36 +5220,55 @@ Return ONLY a valid JSON object with keys: "grammarRuleTag", "sentenceWithBlank"
             const state = refPapersByPaper[paperKey];
             const maxFiles = 3;
             const selected = fileList.slice(0, maxFiles);
-            showToast(`⏳ 正在讀取並解析 ${selected.length} 份試卷檔案...`, 'info');
+            showToast(`⏳ 正在智能掃描整份 PDF 並按【${paperDisplayNames[paperKey]}】分卷切片...`, 'info');
 
             try {
                 const loaded = await Promise.all(selected.map(async (file) => {
                     const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
                     let extractedText = '';
+                    let slicesByPaper = {};
+                    let totalPages = 0;
+                    let base64 = '';
+
                     if (isPdf) {
                         const arrBuf = await file.arrayBuffer();
-                        extractedText = await extractTextFromPDFArrayBuffer(arrBuf);
+                        const pdfParsed = await extractTextFromPDFArrayBuffer(arrBuf, paperKey);
+                        extractedText = pdfParsed.summaryText || '';
+                        slicesByPaper = pdfParsed.slicesByPaper || {};
+                        totalPages = pdfParsed.totalPages || 0;
+                        // Keep raw base64 only for small scanned PDFs (< 1.2 MB) where text layer is sparse
+                        if (file.size < 1200000 && extractedText.length < 1500) {
+                            base64 = await new Promise((resolve, reject) => {
+                                const reader = new FileReader();
+                                reader.onload = () => resolve(reader.result.split(',')[1]);
+                                reader.onerror = reject;
+                                reader.readAsDataURL(file);
+                            });
+                        }
+                    } else {
+                        base64 = await new Promise((resolve, reject) => {
+                            const reader = new FileReader();
+                            reader.onload = () => resolve(reader.result.split(',')[1]);
+                            reader.onerror = reject;
+                            reader.readAsDataURL(file);
+                        });
                     }
-                    const base64 = await new Promise((resolve, reject) => {
-                        const reader = new FileReader();
-                        reader.onload = () => resolve(reader.result.split(',')[1]);
-                        reader.onerror = reject;
-                        reader.readAsDataURL(file);
-                    });
+
                     return {
-                        name: file.name,
+                        name: totalPages > 0 ? `${file.name} (${totalPages}頁智能切片)` : file.name,
                         mimeType: isPdf ? 'application/pdf' : (file.type || 'image/jpeg'),
                         base64,
-                        extractedText
+                        extractedText,
+                        slicesByPaper
                     };
                 }));
 
                 if (targetKind === 'marking') {
                     state.markingFiles = [...state.markingFiles, ...loaded].slice(0, maxFiles);
-                    showToast(`📋 已永久保存 ${loaded.length} 份【${paperDisplayNames[paperKey]}】Marking Scheme！`, 'success');
+                    showToast(`📋 已完成全卷掃描並保存 ${loaded.length} 份【${paperDisplayNames[paperKey]}】Marking Scheme！`, 'success');
                 } else {
                     state.files = [...state.files, ...loaded].slice(0, maxFiles);
-                    showToast(`📄 已永久保存 ${loaded.length} 份【${paperDisplayNames[paperKey]}】試卷題目！`, 'success');
+                    showToast(`📄 已完成全卷掃描並保存 ${loaded.length} 份【${paperDisplayNames[paperKey]}】試卷題目！`, 'success');
                 }
                 event.target.value = '';
                 saveRefPapersToStorage();
@@ -5143,21 +5300,23 @@ Return ONLY a valid JSON object with keys: "grammarRuleTag", "sentenceWithBlank"
             let contextNote = '';
 
             if (state.paperTitle) contextNote += `\nReference Exam Paper: ${state.sourceType} — ${state.paperTitle}`;
-            if (state.pastedText) contextNote += `\nExam Question Text:\n${state.pastedText}`;
-            if (state.markingText) contextNote += `\nMarking Scheme / Sample Criteria:\n${state.markingText}`;
+            if (state.pastedText) contextNote += `\nExam Question Text:\n${state.pastedText.slice(0, 8000)}`;
+            if (state.markingText) contextNote += `\nMarking Scheme / Sample Criteria:\n${state.markingText.slice(0, 8000)}`;
             if (state.analysis) {
                 contextNote += `\nExam Style Analysis: ${state.analysis.examStyleSummary}; Patterns: ${state.analysis.questionPatterns}; Focus: ${state.analysis.difficultyAndFocus}`;
             }
 
             (state.files || []).forEach(f => {
-                if (f.extractedText) {
-                    contextNote += `\n\n--- Extracted Text from Uploaded Past Paper (${f.name}) ---\n${f.extractedText}`;
+                const sliceTxt = (f.slicesByPaper && f.slicesByPaper[paperKey]) || f.extractedText || '';
+                if (sliceTxt) {
+                    contextNote += `\n\n--- Extracted Past Paper Section (${f.name}) ---\n${sliceTxt.slice(0, 14000)}`;
                 }
             });
 
             (state.markingFiles || []).forEach(f => {
-                if (f.extractedText) {
-                    contextNote += `\n\n--- Extracted Text from Uploaded Marking Scheme (${f.name}) ---\n${f.extractedText}`;
+                const sliceTxt = (f.slicesByPaper && f.slicesByPaper[paperKey]) || f.extractedText || '';
+                if (sliceTxt) {
+                    contextNote += `\n\n--- Extracted Marking Scheme Section (${f.name}) ---\n${sliceTxt.slice(0, 12000)}`;
                 }
             });
 
@@ -5329,23 +5488,22 @@ Ensure the question marks inside each text sum to that text's exact allocated ma
                     structureInstruction = `Generate ${numTexts} HKDSE Paper 1 Reading passage(s) at Part ${p1PartMode} difficulty level around "${topic}" totaling ${targetTotalMarks} marks: ${cDesc}. Ensure the question marks inside each text sum to its exact allocated marks.`;
                 }
 
-                const systemPrompt = `You are a senior HKDSE English Language Paper 1 Reading exam setter creating an authentic exam set for Jarret.
+                const systemPrompt = `You are a senior HKEAA HKDSE English Language Paper 1 Reading Chief Examiner creating an authentic exam set for Jarret.
 ${structureInstruction}
 Embed Jarret's VBB vocabulary naturally across the texts: ${targetWords}.
-CRITICAL HKDSE PAPER 1 QUESTION DIVERSITY REQUIREMENT (DO NOT MAKE ALL QUESTIONS MULTIPLE-CHOICE!):
-You MUST include a realistic mix of official HKDSE Paper 1 question formats across each text:
-1. "MC" (4-option Multiple Choice: A, B, C, D)
-2. "TFNG" (True / False / Not Given — options MUST be ["True", "False", "Not Given"])
-3. "SHORT_ANSWER" (Open-ended Short Answer / Phrase Extraction / Cloze Summary Fill-in-the-blank — set options to [] and provide "acceptableKeywords" array of 2-4 acceptable English answer phrases plus "modelShortAnswer" string)
-4. "REFERENCE" (Pronoun / Phrase Reference question, e.g. "What does 'this phenomenon' in line X refer to?")
-5. "ATTITUDE_TONE" (Writer's Attitude / Tone / Purpose question)
-Ensure at least 40% of questions are "TFNG" and "SHORT_ANSWER" (non-MC), just like the real HKEAA Paper 1!
+CRITICAL HKEAA HKDSE PAPER 1 QUESTION AUTHENTICITY & DIVERSITY RULES:
+You MUST include a realistic, exam-accurate mix of official HKEAA Paper 1 question formats across each text (at least 45% non-MC!):
+1. "MC" (4-option Multiple Choice: A, B, C, D — testing inference, main idea, or figurative meaning)
+2. "TFNG" (True / False / Not Given — options MUST be ["True", "False", "Not Given"]. Ensure at least one genuine "Not Given" where the text lacks evidence rather than contradicting)
+3. "SUMMARY_CLOZE" (HKEAA One-Word-Only Summary Cloze with Part-of-Speech transformation — e.g. "Complete the summary using ONE word taken from or adapted from paragraph X: 'Critics remain ______ (skepticism) about...'" — set options to [], provide exact single target word in "modelShortAnswer" and accepted grammatical variants in "acceptableKeywords")
+4. "REFERENCE" (Pronoun / Demonstrative Phrase Reference — e.g. "What does 'this alarming trajectory' in paragraph 3 refer to?" — set options to [] and provide concise noun-phrase answer in "modelShortAnswer" and "acceptableKeywords")
+5. "SHORT_ANSWER" (Open-ended Comprehension / Writer's Tone & Attitude — set options to [] and provide 2-4 acceptable HKEAA Marking Scheme keywords/paraphrases in "acceptableKeywords" plus "modelShortAnswer")
 Return ONLY a valid JSON object with keys:
 "examTitle" (string),
-"texts" (array of objects, each with "textLabel", "partGroup", "passageTitle", "paragraphs" [array of 3-5 strings], "questions" [array of objects with "questionFormat" ["MC"|"TFNG"|"SHORT_ANSWER"], "questionType", "marks" integer 1-3, "questionText", "options" array of strings [4 items for MC, 3 items for TFNG, empty [] for SHORT_ANSWER], "correctIndex" integer [0-3 for MC, 0-2 for TFNG, -1 for SHORT_ANSWER], "modelShortAnswer" string, "acceptableKeywords" array of strings, "paragraphRef", "explanationChi" in Traditional Chinese Hong Kong]).`;
+"texts" (array of objects, each with "textLabel", "partGroup", "passageTitle", "paragraphs" [array of 4-5 rich, authentic academic/journalistic paragraphs], "questions" [array of objects with "questionFormat" ["MC"|"TFNG"|"SUMMARY_CLOZE"|"REFERENCE"|"SHORT_ANSWER"], "questionType", "marks" integer 1-3, "questionText", "options" array of strings [4 items for MC, 3 items for TFNG, empty [] for SUMMARY_CLOZE/REFERENCE/SHORT_ANSWER], "correctIndex" integer [0-3 for MC, 0-2 for TFNG, -1 for open-ended], "modelShortAnswer" string, "acceptableKeywords" array of strings, "paragraphRef", "explanationChi" in Traditional Chinese Hong Kong]).`;
 
                 const userParts = [
-                    { text: `Generate HKDSE Paper 1 (${numTexts} texts, ${targetTotalMarks} marks) with mixed MC, True/False/Not Given, and Short Answer questions on: ${topic}` },
+                    { text: `Generate HKDSE Paper 1 (${numTexts} texts, ${targetTotalMarks} marks) with authentic HKEAA MC, True/False/Not Given, One-Word Summary Cloze, Reference, and Short Answer questions on: ${topic}` },
                     ...refContext.parts
                 ];
 
@@ -5453,21 +5611,35 @@ Return ONLY a valid JSON object with keys:
                 const qContainer = document.getElementById('p1-questions-container');
                 qContainer.innerHTML = flatQuestions.map((q, qIdx) => {
                     const fmt = String(q.questionFormat || '').toUpperCase();
-                    const isShortAnswer = fmt === 'SHORT_ANSWER' || !Array.isArray(q.options) || q.options.length === 0;
-                    const optList = isShortAnswer ? [] : (fmt === 'TFNG' ? q.options.slice(0, 3) : q.options.slice(0, 4));
+                    const isOpenEnded = ['SHORT_ANSWER', 'SUMMARY_CLOZE', 'REFERENCE'].includes(fmt) || !Array.isArray(q.options) || q.options.length === 0;
+                    const optList = isOpenEnded ? [] : (fmt === 'TFNG' ? q.options.slice(0, 3) : q.options.slice(0, 4));
+                    const badgeLabel = fmt === 'SUMMARY_CLOZE'
+                        ? '段落摘要填詞 (One Word Only)'
+                        : fmt === 'REFERENCE'
+                            ? '指代詞推論 (Reference)'
+                            : isOpenEnded
+                                ? '開放式短答題 (Short Answer)'
+                                : fmt === 'TFNG'
+                                    ? 'T / F / NG 判斷題'
+                                    : q.questionType;
+                    const inputPlaceholder = fmt === 'SUMMARY_CLOZE'
+                        ? '注意詞性轉換：請只填寫 1 個英文單字 (One word only)...'
+                        : fmt === 'REFERENCE'
+                            ? '請寫出該代名詞或片語在文中所指代的具體事物...'
+                            : '請根據文章內容填寫英文短答或同義改寫片語...';
                     return `
                         <div class="bg-white border border-sky-200 p-4 rounded-2xl space-y-2.5 shadow-sm">
                             <div class="flex flex-wrap justify-between items-center gap-2">
                                 <div class="flex flex-wrap items-center gap-2">
                                     <span class="text-[11px] font-extrabold bg-sky-100 text-sky-800 border border-sky-200 px-2 py-0.5 rounded">${q.textLabel}</span>
-                                    <span class="text-[11px] font-extrabold bg-pink-100 text-pink-800 border border-pink-200 px-2 py-0.5 rounded">${isShortAnswer ? '簡答 / 填充題 (Short Answer)' : fmt === 'TFNG' ? 'T / F / NG 判斷題' : q.questionType}</span>
+                                    <span class="text-[11px] font-extrabold bg-pink-100 text-pink-800 border border-pink-200 px-2 py-0.5 rounded">${badgeLabel}</span>
                                     <span class="text-xs font-semibold text-slate-500">${q.paragraphRef}</span>
                                 </div>
                                 <span class="text-xs font-extrabold text-pink-700 bg-pink-50 border border-pink-200 px-2.5 py-0.5 rounded-lg">[${q.marks} ${q.marks > 1 ? 'marks' : 'mark'}]</span>
                             </div>
                             <div class="text-sm font-extrabold text-slate-800">${qIdx + 1}. ${q.questionText}</div>
-                            ${isShortAnswer ? `
-                                <input type="text" id="p1-short-input-${qIdx}" oninput="p1UserAnswers[${qIdx}] = this.value" placeholder="請根據文章內容填寫英文短答或片語..." class="w-full bg-sky-50/60 border border-sky-200 rounded-xl p-2.5 text-sm text-slate-800 focus:border-pink-400 outline-none">
+                            ${isOpenEnded ? `
+                                <input type="text" id="p1-short-input-${qIdx}" oninput="p1UserAnswers[${qIdx}] = this.value" placeholder="${inputPlaceholder}" class="w-full bg-sky-50/60 border border-sky-200 rounded-xl p-2.5 text-sm text-slate-800 focus:border-pink-400 outline-none">
                             ` : `
                                 <div class="grid grid-cols-1 ${fmt === 'TFNG' ? 'sm:grid-cols-3' : ''} gap-2">
                                     ${optList.map((opt, oIdx) => `
@@ -5603,6 +5775,15 @@ Return ONLY a valid JSON object with keys:
             return 'Level 2';
         }
 
+        function normalizeEnglishAnswer(s) {
+            return String(s || '')
+                .toLowerCase()
+                .replace(/[.,\/#!$%\^&\*;:{}=\-_`~()"'’“”]/g, ' ')
+                .replace(/\b(a|an|the|to|of|in|on|at|for|with|by)\b/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim();
+        }
+
         function checkPaper1Answers() {
             const questions = currentP1Data?.flatQuestions || [];
             if (questions.length === 0) return;
@@ -5622,21 +5803,39 @@ Return ONLY a valid JSON object with keys:
                 else partBMax += m;
 
                 const fmt = String(q.questionFormat || '').toUpperCase();
-                const isShortAnswer = fmt === 'SHORT_ANSWER' || !Array.isArray(q.options) || q.options.length === 0;
+                const isOpenEnded = ['SHORT_ANSWER', 'SUMMARY_CLOZE', 'REFERENCE'].includes(fmt) || !Array.isArray(q.options) || q.options.length === 0;
                 const chosen = p1UserAnswers[qIdx];
 
                 let isCorrect = false;
                 let userAnswerText = '';
                 let correctAnswerText = '';
 
-                if (isShortAnswer) {
+                if (isOpenEnded) {
                     const typed = String(chosen || '').trim();
                     userAnswerText = typed || '(未填寫)';
                     correctAnswerText = q.modelShortAnswer || (q.acceptableKeywords || [])[0] || '';
                     const keywords = (q.acceptableKeywords && q.acceptableKeywords.length > 0) ? q.acceptableKeywords : [correctAnswerText];
-                    isCorrect = typed.length >= 2 && keywords.some(kw =>
-                        kw && (typed.toLowerCase().includes(kw.toLowerCase()) || kw.toLowerCase().includes(typed.toLowerCase()))
-                    );
+                    const normTyped = normalizeEnglishAnswer(typed);
+
+                    if (fmt === 'SUMMARY_CLOZE') {
+                        // One-word cloze: must be a single word matching model or accepted variants
+                        const wordCount = typed ? typed.split(/\s+/).length : 0;
+                        isCorrect = wordCount === 1 && keywords.some(kw =>
+                            kw && normalizeEnglishAnswer(kw) === normTyped
+                        );
+                    } else {
+                        isCorrect = normTyped.length >= 2 && keywords.some(kw => {
+                            const normKw = normalizeEnglishAnswer(kw);
+                            if (!normKw) return false;
+                            if (normTyped.includes(normKw) || normKw.includes(normTyped)) return true;
+                            const kwTokens = normKw.split(' ').filter(t => t.length >= 3);
+                            if (kwTokens.length >= 2) {
+                                const matchedTokens = kwTokens.filter(t => normTyped.includes(t.slice(0, Math.max(4, t.length - 1))));
+                                return matchedTokens.length / kwTokens.length >= 0.7;
+                            }
+                            return false;
+                        });
+                    }
                     const inpEl = document.getElementById(`p1-short-input-${qIdx}`);
                     if (inpEl) inpEl.disabled = true;
                 } else {
@@ -5660,7 +5859,7 @@ Return ONLY a valid JSON object with keys:
                     );
                 }
 
-                if (!isShortAnswer) {
+                if (!isOpenEnded) {
                     const optLen = fmt === 'TFNG' ? 3 : 4;
                     for (let i = 0; i < optLen; i++) {
                         const btn = document.getElementById(`p1-opt-${qIdx}-${i}`);
@@ -5679,7 +5878,10 @@ Return ONLY a valid JSON object with keys:
                 expEl.className = isCorrect
                     ? 'text-xs p-3 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-900'
                     : 'text-xs p-3 rounded-xl bg-rose-50 border border-rose-300 text-rose-900';
-                const ansBadge = isShortAnswer ? correctAnswerText : (fmt === 'TFNG' ? correctAnswerText : `${String.fromCharCode(65 + q.correctIndex)}. ${correctAnswerText}`);
+                const extraAccepted = (isOpenEnded && Array.isArray(q.acceptableKeywords) && q.acceptableKeywords.length > 1)
+                    ? ` <span class="text-slate-600">[HKEAA 可接受答案：${q.acceptableKeywords.join(' / ')}]</span>`
+                    : '';
+                const ansBadge = isOpenEnded ? `${correctAnswerText}${extraAccepted}` : (fmt === 'TFNG' ? correctAnswerText : `${String.fromCharCode(65 + q.correctIndex)}. ${correctAnswerText}`);
                 expEl.innerHTML = `<strong>${isCorrect ? `✅ 答對 (+${m} 分)！` : `❌ 失 ${m} 分 · 參考答案：` + ansBadge}</strong>（${q.textLabel} · ${q.paragraphRef}）— ${q.explanationChi}`;
             });
 
@@ -5771,14 +5973,14 @@ Return ONLY a valid JSON object with keys:
             try {
                 const genre = document.getElementById('essay-genre').value;
                 const refContext = buildRefPaperPartsAndPrompt('writing');
-                const systemPrompt = `You are an HKDSE English Language Paper 2 (${paper2PartMode}) exam setter creating an authentic prompt for a student named Jarret.
+                const systemPrompt = `You are a senior HKEAA HKDSE English Language Paper 2 (${paper2PartMode}) Chief Setter creating an authentic exam prompt for Jarret.
 Mode: ${paper2PartMode === '2A'
-    ? 'Paper 2 Part A (Compulsory Short Task, ~200 words): Provide a realistic Hong Kong school/community situation and 3 clear bullet points to address.'
-    : 'Paper 2 Part B (Elective Extended Essay, ~400 words): Provide an engaging, thought-provoking HKDSE Part B prompt matching the requested genre.'}
+    ? 'Paper 2 Part A (Compulsory Short Practical Task, ~200 words): Clearly define the writer\'s Persona (role), Target Audience, Text Type, realistic Hong Kong school/community context, and exactly 3 required content bullet points.'
+    : 'Paper 2 Part B (Elective Extended Essay, ~400 words): Provide an authentic, multi-faceted HKDSE Part B prompt matching the requested genre and HKEAA Elective Modules (e.g. Social Issues, Workplace Communication, Popular Culture, Learning English through Debating), requiring nuanced argumentation and clear stance.'}
 Return ONLY a valid JSON object with key "promptText".`;
 
                 const userParts = [
-                    { text: `Create a realistic HKDSE Paper ${paper2PartMode} writing prompt for genre: ${genre}.` },
+                    { text: `Create a realistic HKEAA HKDSE Paper ${paper2PartMode} writing prompt for genre: ${genre}.` },
                     ...refContext.parts
                 ];
 
@@ -5866,16 +6068,18 @@ Return ONLY a valid JSON object with key "promptText".`;
                 const vbbWords = vocabList.slice(0, 25).map(v => v.word).join(', ');
                 const refContext = buildRefPaperPartsAndPrompt('writing');
                 const wordTargetNote = paper2PartMode === '2A'
-                    ? 'Part A (Compulsory Short Task, expected ~200 words)'
-                    : 'Part B (Elective Extended Essay, expected ~400 words)';
+                    ? 'Part A (Compulsory Short Practical Task, expected ~200 words: strictly verify Persona, Target Audience, Register/Tone, Genre Format conventions, all 3 prompt bullet points, and word-count discipline)'
+                    : 'Part B (Elective Extended Essay, expected ~400 words: strictly evaluate depth of critical argumentation, counter-argument & rebuttal, sophisticated academic syntax, and genre conventions)';
 
-                const systemPrompt = `You are a senior HKDSE English Language Paper 2 Chief Examiner grading a script written by a Form 5 student named Jarret.
+                const systemPrompt = `You are a senior HKEAA HKDSE English Language Paper 2 Chief Examiner grading a script written by a Form 5 student named Jarret.
 Paper Section: ${wordTargetNote}. Genre: ${genre}.
-Grade strictly according to the official HKEAA HKDSE Paper 2 Marking Scheme across the 3 domains (each out of 7, total out of 21) and predict the HKDSE Level ("Level 4", "Level 5", "Level 5*", "Level 5**"):
-1. Content (C / 7)
-2. Language (L / 7)
-3. Organization (O / 7)
-CRITICAL REQUIREMENT: In addition to detailed feedback and 3 sentence upgrades, you MUST provide "fullUpgradedEssay" — a COMPLETE, FULL-LENGTH Level 5** rewritten version of Jarret's entire essay (matching the target length: ~220-260 words for Paper 2A, or ~420-480 words for Paper 2B), preserving Jarret's core ideas while elevating vocabulary (weaving in VBB words: ${vbbWords}), syntax (inversions, participle clauses, cleft sentences), and cohesive devices to Band 5** standard!
+Grade strictly according to the official HKEAA HKDSE Paper 2 Marking Scheme across the 3 domains (each out of 7, total out of 21) and predict the HKDSE Level ("Level 3", "Level 4", "Level 5", "Level 5*", "Level 5**"):
+1. Content (C / 7) — task fulfilment, relevance, elaboration, and awareness of audience/purpose
+2. Language (L / 7) — range & accuracy of vocabulary, sentence variety, tone/register appropriacy
+3. Organization (O / 7) — overall structure, paragraphing, topic sentences, and cohesive devices
+CRITICAL REQUIREMENT:
+1. Provide 3 high-impact "sentenceUpgrades" from Jarret's draft showing exact Band 5** syntactic upgrades (e.g. Inversion, Participle Clauses, Cleft Sentences, Nominalisation).
+2. Provide "fullUpgradedEssay" — a COMPLETE, FULL-LENGTH Level 5** rewritten version of Jarret's entire essay (matching the exact target length: ~210-250 words for Paper 2A, or ~420-480 words for Paper 2B), preserving Jarret's core ideas while elevating vocabulary (weaving in VBB words: ${vbbWords}), syntax, and cohesive devices to Band 5** standard!
 Return ONLY a valid JSON object with keys:
 "transcribedEssayText" (string),
 "contentScore" (integer 0-7),
@@ -5893,6 +6097,14 @@ Return ONLY a valid JSON object with keys:
                     { text: `HKDSE Paper ${paper2PartMode} Prompt: ${topic}\nText Type: ${genre}\n\nStudent's Typed Essay:\n${textInput || "(Please transcribe and grade the attached essay image)"}` },
                     ...refContext.parts
                 ];
+                if (uploadedEssayImageBase64) {
+                    userParts.push({
+                        inlineData: {
+                            mimeType: uploadedEssayImageMime || 'image/jpeg',
+                            data: uploadedEssayImageBase64
+                        }
+                    });
+                }
 
                 const payload = {
                     contents: [{ role: 'user', parts: userParts }],
@@ -5982,6 +6194,7 @@ Return ONLY a valid JSON object with keys:
             const total = (r.contentScore || 0) + (r.languageScore || 0) + (r.organizationScore || 0);
             const upgradedFull = r.fullUpgradedEssay || r.model5StarParagraph || '';
             const safeModelAttr = String(upgradedFull).replace(/"/g, '&quot;');
+            const upgrades = Array.isArray(r.sentenceUpgrades) ? r.sentenceUpgrades : [];
 
             box.classList.remove('hidden');
             box.innerHTML = `
@@ -6032,6 +6245,21 @@ Return ONLY a valid JSON object with keys:
                         <p class="text-slate-700">${r.overallExaminerAdviceChi}</p>
                     </div>
                 </div>
+
+                ${upgrades.length > 0 ? `
+                    <div class="bg-amber-50/70 border border-amber-200 p-4 rounded-2xl space-y-2.5 text-xs">
+                        <strong class="text-amber-900 block"><i class="fa-solid fa-wand-magic-sparkles text-amber-600 mr-1.5"></i>5** 句型昇華對照表 (Sentence-by-Sentence Syntax Upgrades)：</strong>
+                        <div class="space-y-2">
+                            ${upgrades.map((u, idx) => `
+                                <div class="bg-white border border-amber-200 p-3 rounded-xl space-y-1">
+                                    <div class="text-slate-500"><span class="font-bold text-rose-600">原句 ${idx + 1}：</span>${u.original || ''}</div>
+                                    <div class="text-slate-900 font-bold"><span class="text-emerald-700">5** 改寫：</span>${u.upgraded || ''}</div>
+                                    <div class="text-[11px] text-slate-600">💡 ${u.reasonChi || ''}</div>
+                                </div>
+                            `).join('')}
+                        </div>
+                    </div>
+                ` : ''}
 
                 <div class="bg-gradient-to-br from-sky-50 via-white to-pink-50 border-2 border-pink-300 p-5 rounded-2xl space-y-3 leading-relaxed">
                     <div class="flex flex-wrap justify-between items-center gap-2 border-b border-pink-200 pb-2">
@@ -6487,30 +6715,32 @@ Return ONLY a valid JSON object with keys:
                 const targetWords = [...vocabList].sort(() => 0.5 - Math.random()).slice(0, 8).map(v => v.word).join(', ');
                 const refContext = buildRefPaperPartsAndPrompt('listening');
 
-                const systemPrompt = `You are a senior HKDSE English Language Paper 3 Part A exam setter creating an authentic listening exam for Jarret.
+                const systemPrompt = `You are a senior HKEAA HKDSE English Language Paper 3 Part A Chief Setter creating an authentic listening exam for Jarret.
 Selected Tasks: ${chosenTaskStr} (${JSON.stringify(selectedP3ATasks)}).
-CRITICAL HKDSE PAPER 3 PART A AUTHENTICITY RULES:
+CRITICAL HKEAA PAPER 3 PART A AUTHENTICITY RULES:
 1. First provide an official "situation" (e.g., "You are Alex Chan, a student committee member at... You will hear four separate recordings...").
 2. MULTI-SPEAKER VARIETY (DO NOT MAKE EVERY TASK A 2-PERSON DIALOGUE!):
    - Task 1: 2-person informal conversation ("Brian: " and "Chloe: ")
    - Task 2: 3-person committee meeting / panel discussion ("Brian: ", "Chloe: ", and "Daniel: ")
    - Task 3: Radio interview / podcast with host & guest speakers ("Rachel: ", "Mr. Chan: ", and "Sarah: ")
    - Task 4: Keynote lecture / panel Q&A with teacher & students ("Ms. Wong: ", "Brian: ", "Chloe: ", and "Daniel: ")
-3. QUESTION TYPE DIVERSITY IN PAPER 3A (DO NOT ONLY USE SIMPLE TEXT BLANKS!):
+3. AUTHENTIC HKEAA DISTRACTOR & SELF-CORRECTION TRAPS:
+   - Embed realistic HKEAA traps in each task script where a speaker mentions an initial figure/date/option and then corrects or rejects it (e.g., "Actually, scratch that — the deadline was pushed back to...", "Wait, my mistake, that was last year's figure..."), plus at least 2 spelling-sensitive terms or compound nouns!
+4. QUESTION TYPE DIVERSITY IN PAPER 3A:
    Include a rich variety of authentic HKEAA Paper 3A item types across the tasks, specifying "itemType" for each item:
    - "NOTE_COMPLETION" (填表/筆記重點填充)
    - "MC_AUDIO" (聽力多項選擇題 — include 3 or 4 options inside "options" array, e.g. ["A. ...", "B. ...", "C. ..."])
    - "TICK_BOX_TF" (是非/意見配對判斷 — e.g. "Agree / Disagree / Not Mentioned", with "options" array)
    - "TABLE_FLOWCHART" (時間表/流程圖/數據比較填充)
-4. Vary the total marks per task naturally (12 to 15 marks per task; if all 4 tasks are selected, sum to 54 marks).
+5. Vary the total marks per task naturally (12 to 15 marks per task; if all 4 tasks are selected, sum to 54 marks).
 Topic: "${topic}". Embed VBB words (${targetWords}) naturally.
 Return ONLY a valid JSON object with keys:
 "scenarioTitle",
 "situation",
-"taskSections" (array of objects matching ${JSON.stringify(selectedP3ATasks)}, each with "taskNumber" integer, "taskTitle", "taskContext", "taskInstruction", "taskScript", and "items" array of 7-9 objects with "itemType" ["NOTE_COMPLETION"|"MC_AUDIO"|"TICK_BOX_TF"|"TABLE_FLOWCHART"], "prompt", "options" array of strings [empty [] for completion items, or 3-4 strings for MC/opinion items], "marks" [1 or 2], "answer", "explanationChi" in Traditional Chinese Hong Kong).`;
+"taskSections" (array of objects matching ${JSON.stringify(selectedP3ATasks)}, each with "taskNumber" integer, "taskTitle", "taskContext", "taskInstruction", "taskScript", and "items" array of 7-9 objects with "itemType" ["NOTE_COMPLETION"|"MC_AUDIO"|"TICK_BOX_TF"|"TABLE_FLOWCHART"], "prompt", "options" array of strings [empty [] for completion items, or 3-4 strings for MC/opinion items], "marks" [1 or 2], "answer", "explanationChi" in Traditional Chinese Hong Kong noting any distractor trap).`;
 
                 const userParts = [
-                    { text: `Generate HKDSE Paper 3 Part A with multi-speaker recordings (2, 3, and 4 speakers) and diverse question types (Note Completion, Audio MC, Opinion Matching, Flowchart) for ${chosenTaskStr} (approx ${expectedMarks} marks) on: ${topic}` },
+                    { text: `Generate HKEAA HKDSE Paper 3 Part A with multi-speaker recordings, distractor/self-correction traps, and diverse question types (Note Completion, Audio MC, Opinion Matching, Flowchart) for ${chosenTaskStr} (approx ${expectedMarks} marks) on: ${topic}` },
                     ...refContext.parts
                 ];
 
@@ -6629,7 +6859,7 @@ Return ONLY a valid JSON object with keys:
                                                     ${t.options.map(opt => `<option value="${String(opt).replace(/"/g, '&quot;')}">${opt}</option>`).join('')}
                                                 </select>
                                             ` : `
-                                                <input type="text" id="p3-ans-${idx}" data-marks="${t.marks}" data-task-num="${sec.taskNumber}" data-prompt="${t.prompt.replace(/"/g, '&quot;')}" data-answer="${t.answer.replace(/"/g, '&quot;')}" data-exp="${t.explanationChi.replace(/"/g, '&quot;')}" placeholder="輸入你在 Task ${sec.taskNumber} 錄音中聽到的重點字詞..." class="p3a-item-input w-full bg-white border border-sky-200 rounded-xl p-2.5 text-sm text-slate-800 focus:border-pink-400 outline-none">
+                                                <input type="text" id="p3-ans-${idx}" data-marks="${t.marks}" data-task-num="${sec.taskNumber}" data-prompt="${t.prompt.replace(/"/g, '&quot;')}" data-answer="${t.answer.replace(/"/g, '&quot;')}" data-exp="${t.explanationChi.replace(/"/g, '&quot;')}" placeholder="輸入你在 Task ${sec.taskNumber} 錄音中聽到的重點字詞（留意講者自我更正）..." class="p3a-item-input w-full bg-white border border-sky-200 rounded-xl p-2.5 text-sm text-slate-800 focus:border-pink-400 outline-none">
                                             `}
                                             <div id="p3-res-${idx}" class="hidden text-xs pt-1"></div>
                                         </div>
@@ -6678,9 +6908,12 @@ Return ONLY a valid JSON object with keys:
                 const resEl = document.getElementById(`p3-res-${idx}`);
                 resEl.classList.remove('hidden');
 
-                const isMatch = userVal && (
-                    userVal.toLowerCase().includes(ans.toLowerCase()) ||
-                    ans.toLowerCase().includes(userVal.toLowerCase())
+                const normUser = normalizeEnglishAnswer(userVal);
+                const normAns = normalizeEnglishAnswer(ans);
+                const isMatch = normUser.length > 0 && (
+                    userVal.toLowerCase() === ans.toLowerCase() ||
+                    normUser === normAns ||
+                    (normAns.length >= 4 && (normUser.includes(normAns) || normAns.includes(normUser)))
                 );
 
                 if (isMatch) {
@@ -6745,27 +6978,28 @@ Return ONLY a valid JSON object with keys:
                 const targetWords = [...vocabList].sort(() => 0.5 - Math.random()).slice(0, 6).map(v => `${v.word} (${v.meaning})`).join(', ');
                 const refContext = buildRefPaperPartsAndPrompt('listening');
 
-                const systemPrompt = `You are a senior HKDSE English Language Paper 3 Part B (${p3BLevel}) exam setter designing an authentic Integrated Skills examination paper for Jarret.
+                const systemPrompt = `You are a senior HKEAA HKDSE English Language Paper 3 Part B (${p3BLevel}) Chief Setter designing an authentic Integrated Skills examination paper for Jarret.
 Selected Tasks: ${chosenTaskStr} (${JSON.stringify(selectedP3BTasks)}), each worth 18 marks (total ${expectedMaxBMarks} marks).
 Topic: "${topic}". Genre Focus: "${genre}".
-CRITICAL DATA FILE QUANTITY & RICHNESS REQUIREMENT:
-You MUST generate 6 distinct, authentic Data File documents ("dataFileDocs" array of 6 objects), just like a full HKEAA Paper 3 Data File booklet:
-1. Document 1: Email / Memo from Supervisor assigning the tasks & tone/audience guidelines
-2. Document 2: Minutes of Meeting / Transcript Excerpt with committee decisions & budget constraints
-3. Document 3: Statistical Survey Chart / Data Table (with specific percentages, figures, and year-on-year comparisons)
-4. Document 4: Newspaper Article / Public Opinion Forum Extract (with stakeholder quotes & concerns)
-5. Document 5: Official Policy Guidelines / School Regulations / Flyer
-6. Document 6: Customer / Student Feedback Letters or Social Media Comments
+CRITICAL HKEAA DATA FILE QUANTITY, CROSS-REFERENCING & LATEST-UPDATE OVERRIDE RULES:
+1. Generate 6 distinct, authentic Data File documents ("dataFileDocs" array of 6 objects), just like a full HKEAA Paper 3 Data File booklet:
+   - Document 1: Email / Memo from Supervisor assigning the tasks, target audience, register/tone, and explicit exclusions ("Do NOT include...")
+   - Document 2: Minutes of Meeting / Transcript Excerpt with committee decisions & initial budget/timeline figures
+   - Document 3: Statistical Survey Chart / Data Table (with specific percentages, figures, and year-on-year comparisons)
+   - Document 4: Newspaper Article / Public Opinion Forum Extract (with stakeholder quotes & concerns)
+   - Document 5: Official Policy Guidelines / School Regulations / Flyer
+   - Document 6: Urgent Update Email / Social Media Feedback that OVERRIDES or updates an outdated figure/date from Document 2 or the meeting recording!
+2. Ensure each task's "keyContentPoints" (6 exact HKEAA Marking Scheme points) clearly specify which Data File document or Tapescript point each fact comes from, including any cross-referenced update!
 Embed VBB words naturally across the Data File: ${targetWords}.
 Return ONLY a valid JSON object with keys:
 "taskTitle",
 "instructions",
-"audioScript" (180-220 word multi-speaker meeting extract between "Brian: ", "Chloe: ", and "Daniel: "),
+"audioScript" (190-240 word multi-speaker meeting extract between "Brian: ", "Chloe: ", and "Daniel: " containing 2-3 essential spoken content points not found in the written Data File),
 "dataFileDocs" (array of 6 objects with "docLabel" and "docContent"),
-"tasks" (array matching ${JSON.stringify(selectedP3BTasks)}, each with "taskNumber" integer, "taskTitle", "textType", "wordGuidance", "taskInstructions", "keyContentPoints" array of 6 strings).`;
+"tasks" (array matching ${JSON.stringify(selectedP3BTasks)}, each with "taskNumber" integer, "taskTitle", "textType", "wordGuidance", "taskInstructions", "keyContentPoints" array of 6 strings with [Source: DF X / Tapescript] tags).`;
 
                 const userParts = [
-                    { text: `Generate HKDSE Paper 3 Part ${p3BLevel} (${chosenTaskStr}, ${expectedMaxBMarks} marks) with 6 Data File documents and multi-speaker meeting recording on: ${topic}` },
+                    { text: `Generate HKEAA HKDSE Paper 3 Part ${p3BLevel} (${chosenTaskStr}, ${expectedMaxBMarks} marks) with 6 cross-referenced Data File documents and multi-speaker meeting recording on: ${topic}` },
                     ...refContext.parts
                 ];
 
@@ -6849,7 +7083,7 @@ Return ONLY a valid JSON object with keys:
                         </div>
                         <div class="text-sm font-black text-slate-800">${t.taskTitle}</div>
                         <p class="text-xs text-slate-600 leading-relaxed">${t.taskInstructions}</p>
-                        <textarea id="p3b-task-input-${idx}" rows="6" placeholder="根據錄音與 Data File 資料撰寫 Task ${t.taskNumber} (${t.textType})..." class="w-full bg-white border border-sky-200 rounded-xl p-3 text-sm text-slate-800 focus:border-pink-400 outline-none leading-relaxed"></textarea>
+                        <textarea id="p3b-task-input-${idx}" rows="6" placeholder="根據錄音與 Data File 資料撰寫 Task ${t.taskNumber} (${t.textType})，留意跨文件最新數據更新及文體語氣..." class="w-full bg-white border border-sky-200 rounded-xl p-3 text-sm text-slate-800 focus:border-pink-400 outline-none leading-relaxed"></textarea>
                     </div>
                 `).join('');
 
@@ -6903,13 +7137,13 @@ Return ONLY a valid JSON object with keys:
 
             try {
                 const dfSummary = (currentP3BData.dataFileDocs || []).map(d => `${d.docLabel}:\n${d.docContent}`).join('\n\n');
-                const systemPrompt = `You are a senior HKDSE English Language Paper 3 Part B (${p3BLevel}) Examiner grading Jarret's integrated writing tasks.
+                const systemPrompt = `You are a senior HKEAA HKDSE English Language Paper 3 Part B (${p3BLevel}) Examiner grading Jarret's integrated writing tasks.
 Each task is marked strictly out of 18 marks according to HKEAA Paper 3B rubric:
-- Task Completion (TC): 0 to 9 marks
+- Task Completion (TC): 0 to 9 marks (verify every Data File + Tapescript point, penalize outdated figures if superseded by a later email, and verify paraphrasing rather than wholesale copying)
 - Language (L): 0 to 5 marks
 - Coherence & Organization (C): 0 to 2 marks
-- Appropriacy (A): 0 to 2 marks
-Return ONLY a valid JSON object with key "gradedTasks" (array of objects matching each submitted task, with "taskNumber" integer, "tcScore" 0-9, "langScore" 0-5, "cohScore" 0-2, "appScore" 0-2, "feedbackChi" in Traditional Chinese Hong Kong detailing hit/missed Data File points, and "modelAnswer" full 18/18 Band 5** sample response).`;
+- Appropriacy (A): 0 to 2 marks (tone, register, salutation/sign-off/headings matching target audience)
+Return ONLY a valid JSON object with key "gradedTasks" (array of objects matching each submitted task, with "taskNumber" integer, "tcScore" 0-9, "langScore" 0-5, "cohScore" 0-2, "appScore" 0-2, "tcChecklist" array of objects with "point" string and "hit" boolean, "feedbackChi" in Traditional Chinese Hong Kong detailing hit/missed Data File points, and "modelAnswer" full 18/18 Band 5** sample response).`;
 
                 const payload = {
                     contents: [{
@@ -6934,10 +7168,21 @@ Return ONLY a valid JSON object with key "gradedTasks" (array of objects matchin
                                             langScore: { type: "INTEGER" },
                                             cohScore: { type: "INTEGER" },
                                             appScore: { type: "INTEGER" },
+                                            tcChecklist: {
+                                                type: "ARRAY",
+                                                items: {
+                                                    type: "OBJECT",
+                                                    properties: {
+                                                        point: { type: "STRING" },
+                                                        hit: { type: "BOOLEAN" }
+                                                    },
+                                                    required: ["point", "hit"]
+                                                }
+                                            },
                                             feedbackChi: { type: "STRING" },
                                             modelAnswer: { type: "STRING" }
                                         },
-                                        required: ["taskNumber", "tcScore", "langScore", "cohScore", "appScore", "feedbackChi", "modelAnswer"]
+                                        required: ["taskNumber", "tcScore", "langScore", "cohScore", "appScore", "tcChecklist", "feedbackChi", "modelAnswer"]
                                     }
                                 }
                             },
@@ -6959,6 +7204,7 @@ Return ONLY a valid JSON object with key "gradedTasks" (array of objects matchin
                 const cardsHtml = (report.gradedTasks || []).map(gt => {
                     const tot = (gt.tcScore || 0) + (gt.langScore || 0) + (gt.cohScore || 0) + (gt.appScore || 0);
                     earnedB += tot;
+                    const checklist = Array.isArray(gt.tcChecklist) ? gt.tcChecklist : [];
                     return `
                         <div class="bg-white border-2 border-pink-200 p-4 rounded-2xl space-y-2.5 text-xs">
                             <div class="flex flex-wrap justify-between items-center gap-2 border-b border-pink-100 pb-2">
@@ -6971,7 +7217,17 @@ Return ONLY a valid JSON object with key "gradedTasks" (array of objects matchin
                                 <div class="bg-emerald-50 p-2 rounded-xl">Coh 結構<br><strong>${gt.cohScore}/2</strong></div>
                                 <div class="bg-indigo-50 p-2 rounded-xl">App 語氣<br><strong>${gt.appScore}/2</strong></div>
                             </div>
-                            <div class="text-slate-700 leading-relaxed"><strong>考官評語與 Data File 得分點核對：</strong>${gt.feedbackChi}</div>
+                            ${checklist.length > 0 ? `
+                                <div class="bg-sky-50/70 border border-sky-200 p-3 rounded-xl space-y-1">
+                                    <strong class="text-sky-800 block mb-1">📋 HKEAA Marking Scheme TC 9 分得分點核對：</strong>
+                                    ${checklist.map(c => `
+                                        <div class="${c.hit ? 'text-emerald-800' : 'text-rose-700'} font-medium">
+                                            ${c.hit ? '✅ [已命中]' : '❌ [遺漏/未更新]'} ${c.point}
+                                        </div>
+                                    `).join('')}
+                                </div>
+                            ` : ''}
+                            <div class="text-slate-700 leading-relaxed"><strong>考官評語與 Data File 整合分析：</strong>${gt.feedbackChi}</div>
                             <div class="bg-pink-50/70 border border-pink-200 p-3 rounded-xl space-y-1">
                                 <strong class="text-pink-700 block">🌟 18/18 滿分 5** 參考範文：</strong>
                                 <div class="whitespace-pre-line text-slate-800 leading-relaxed">${gt.modelAnswer}</div>
@@ -7035,14 +7291,14 @@ Return ONLY a valid JSON object with key "gradedTasks" (array of objects matchin
             try {
                 const targetWords = [...vocabList].sort(() => 0.5 - Math.random()).slice(0, 5).map(v => v.word).join(', ');
                 const refContext = buildRefPaperPartsAndPrompt('oral');
-                const systemPrompt = `You are an HKDSE English Language Paper 4 Speaking exam setter creating a realistic prompt for Jarret.
+                const systemPrompt = `You are a senior HKEAA HKDSE English Language Paper 4 Speaking Chief Setter creating a realistic prompt for Jarret.
 Mode: ${currentOralPart === 'A'
-    ? 'Part A Group Interaction: Provide a realistic Hong Kong youth/school/social situation followed by 3 bullet points for a 4-candidate 8-minute discussion.'
-    : 'Part B Individual Response: Provide a thought-provoking 1-minute follow-up question suitable for a Band 5** candidate.'}
+    ? 'Part A Group Interaction: Provide an authentic Hong Kong secondary school / youth / social policy situation followed by exactly 3 bullet points (e.g. "pros and cons of...", "practical ways to implement...", "how to address potential concerns...") suitable for a 4-candidate, 8-minute discussion.'
+    : 'Part B Individual Response: Provide a high-level 1-minute HKEAA examiner follow-up question (evaluative, hypothetical, or policy-oriented, e.g., "Do you think...", "How far do you agree that...", "Why do some people prefer...") suitable for a Band 5** candidate.'}
 Return ONLY a valid JSON object with keys "promptText" and "suggestedVocab" (incorporating some of: ${targetWords}).`;
 
                 const payload = {
-                    contents: [{ role: 'user', parts: [{ text: `Generate a fresh HKDSE Paper 4 Part ${currentOralPart} prompt.` }, ...refContext.parts] }],
+                    contents: [{ role: 'user', parts: [{ text: `Generate a fresh HKEAA HKDSE Paper 4 Part ${currentOralPart} prompt.` }, ...refContext.parts] }],
                     systemInstruction: { parts: [{ text: systemPrompt }] },
                     generationConfig: {
                         responseMimeType: "application/json",
@@ -7473,13 +7729,18 @@ Return ONLY a valid JSON object with keys:
             try {
                 const promptText = document.getElementById('group4-prompt-display')?.innerText || '';
                 const historyText = group4Transcript.map(t => `${t.speaker}: ${t.text}`).join('\n');
-                const systemPrompt = `You are simulating the 3 fellow candidates in an official 4-candidate, 8-minute HKDSE Paper 4 Part A Group Interaction with Candidate A (Jarret):
-- Candidate B (Brian): pragmatic, focuses on feasibility, budget, and concrete examples.
-- Candidate C (Chloe): empathetic, creative, focuses on student engagement and long-term impact.
-- Candidate D (Daniel): analytical, plays devil's advocate, asks critical follow-up questions to invite Candidate A (Jarret) back in.
-${isOpening
-    ? 'Candidate B (Brian) opens the 8-minute discussion concisely (45-60 words) and invites Candidate A (Jarret) to share views on the first bullet point.'
-    : 'Generate 2 to 3 realistic, natural follow-up turns from Candidate B (Brian), Candidate C (Chloe), and/or Candidate D (Daniel) (each 40-65 words), directly responding to Candidate A (Jarret)\'s latest points, building on or politely challenging them, and ending with a natural prompt inviting Jarret to respond next.'}
+                const turnCount = group4Transcript.length;
+                const phaseInstruction = isOpening
+                    ? 'Candidate B (Brian) opens the 8-minute discussion concisely (45-60 words), briefly framing the context and inviting Candidate A (Jarret) to share initial thoughts on the first bullet point.'
+                    : turnCount >= 9
+                        ? 'We are entering the FINAL 1-2 minutes of the 8-minute HKEAA Group Interaction! Have 2 candidates synthesize earlier ideas, raise one final trade-off, and explicitly invite Candidate A (Jarret) to summarize and reach a final group consensus.'
+                        : 'Generate 2 to 3 realistic, natural follow-up turns from Candidate B (Brian), Candidate C (Chloe), and/or Candidate D (Daniel) (each 40-65 words). They MUST actively respond to Candidate A (Jarret)\'s exact points using authentic HKEAA interaction phrases ("Building on Jarret\'s point about...", "I see where Jarret is coming from, yet..."), progress smoothly across the 3 prompt bullet points, and end by inviting Jarret back into the discussion.';
+
+                const systemPrompt = `You are simulating the 3 fellow candidates in an official 4-candidate, 8-minute HKEAA HKDSE Paper 4 Part A Group Interaction with Candidate A (Jarret):
+- Candidate B (Brian): pragmatic, focuses on feasibility, resource allocation, and concrete Hong Kong school/community examples.
+- Candidate C (Chloe): empathetic, creative, focuses on student engagement, inclusivity, and long-term impact.
+- Candidate D (Daniel): analytical, plays constructive devil's advocate, asks probing follow-up questions to test Candidate A (Jarret)'s communication strategies.
+${phaseInstruction}
 Return ONLY a valid JSON object with key "turns" (array of objects with "speaker" ["Candidate B (Brian)" | "Candidate C (Chloe)" | "Candidate D (Daniel)"] and "text").`;
 
                 const payload = {
